@@ -20,6 +20,10 @@
     .time-inputs { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
     input[type="time"] { padding: 10px; border: 1px solid #ced4da; border-radius: 8px; outline: none; flex: 1; font-size: 15px; }
     textarea { width: 100%; padding: 10px; border: 1px solid #ced4da; border-radius: 8px; outline: none; resize: vertical; min-height: 70px; margin-bottom: 12px; font-family: inherit; font-size: 14px; }
+
+    /* BARU: checkbox "Ulangi setiap hari" */
+    .daily-option { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 14px; cursor: pointer; }
+    .daily-option input { width: 18px; height: 18px; accent-color: #0d6efd; cursor: pointer; }
     
     button.btn-add { width: 100%; padding: 12px; background: #0d6efd; color: white; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 15px; }
     button.btn-add:hover { background: #0b5ed7; }
@@ -34,16 +38,28 @@
     .task-left input[type="checkbox"] { width: 20px; height: 20px; cursor: pointer; accent-color: #0d6efd; }
     .task-text { word-break: break-word; font-size: 15px; }
     .task-text.completed { text-decoration: line-through; color: #adb5bd; }
+
+    /* BARU: wadah tombol supaya bisa lebih dari satu */
+    .task-actions { display: flex; gap: 6px; margin-left: 8px; flex-shrink: 0; }
     
-    .delete-btn { background: #f8d7da; color: #842029; border: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; margin-left: 8px; }
+    .delete-btn { background: #f8d7da; color: #842029; border: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }
     .delete-btn:hover { background: #f5c2c7; }
+
+    /* BARU: tombol "Harian" dan "Stop rutin" */
+    .daily-btn { background: #cfe2ff; color: #084298; border: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }
+    .daily-btn:hover { background: #b6d4fe; }
+    .stop-btn { background: #fff3cd; color: #664d03; border: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }
+    .stop-btn:hover { background: #ffe69c; }
+    .repeat-badge { font-size: 12px; margin-left: 4px; }
+
     .empty { text-align: center; color: #adb5bd; margin-top: 40px; font-size: 15px; }
     .loading { text-align: center; color: #0d6efd; margin-top: 30px; font-size: 14px; }
   </style>
 
   <script type="module">
+    // BARU: tambah "get" dan "set" ke daftar import
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-    import { getDatabase, ref, push, onValue, update, remove } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+    import { getDatabase, ref, push, onValue, update, remove, get, set } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 
     // Data Konfigurasi Firebase Anda
     const firebaseConfig = {
@@ -60,16 +76,62 @@
     const app = initializeApp(firebaseConfig);
     const db = getDatabase(app);
 
+    // DIPERBAIKI: memakai tanggal LOKAL (WIB), bukan UTC.
+    // toISOString() memakai UTC, sehingga jam 00:00-07:00 WIB
+    // masih dianggap "kemarin".
     function getTodayString() {
-      const today = new Date();
-      return today.toISOString().split('T')[0];
+      const d = new Date();
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
+    // BARU: mencegah teks tugas dibaca browser sebagai kode HTML
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, c => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+      ));
     }
 
     const todayDate = getTodayString();
     const tasksRef = ref(db, 'daily_tasks/' + todayDate);
+    const templatesRef = ref(db, 'daily_templates'); // BARU: daftar tugas rutin
 
     const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
     document.getElementById('currentDate').innerText = new Date().toLocaleDateString('id-ID', options);
+
+    // BARU: salin semua template ke tugas hari ini (hanya sekali per hari)
+    async function generateDailyTasks() {
+      const flagRef = ref(db, 'generated/' + todayDate);
+      const flagSnap = await get(flagRef);
+      if (flagSnap.exists()) return; // hari ini sudah pernah dibuat
+
+      const tplSnap = await get(templatesRef);
+      const templates = tplSnap.val() || {};
+
+      const writes = {};
+      Object.entries(templates).forEach(([tplId, t]) => {
+        writes[`daily_tasks/${todayDate}/tpl_${tplId}`] = {
+          start: t.start,
+          end: t.end,
+          name: t.name,
+          completed: false,
+          createdAt: Date.now(),
+          templateId: tplId
+        };
+      });
+      writes[`generated/${todayDate}`] = true;
+
+      // update() pada root = beberapa penulisan sekaligus, berhasil semua atau gagal semua
+      await update(ref(db), writes);
+    }
+
+    try {
+      await generateDailyTasks();
+    } catch (err) {
+      console.error('Gagal membuat tugas harian:', err);
+    }
 
     onValue(tasksRef, (snapshot) => {
       const container = document.getElementById('taskListContainer');
@@ -97,13 +159,22 @@
 
         let itemsHtml = '';
         grouped[timeKey].forEach(item => {
+          // BARU: tombol berbeda untuk tugas rutin vs tugas biasa
+          const isRoutine = !!item.templateId;
+          const extraBtn = isRoutine
+            ? `<button class="stop-btn" data-id="${item.id}" data-tpl="${item.templateId}">Stop rutin</button>`
+            : `<button class="daily-btn" data-id="${item.id}">🔁 Harian</button>`;
+
           itemsHtml += `
             <li>
               <div class="task-left">
                 <input type="checkbox" ${item.completed ? 'checked' : ''} data-id="${item.id}" class="chk-task">
-                <span class="task-text ${item.completed ? 'completed' : ''}">${item.name}</span>
+                <span class="task-text ${item.completed ? 'completed' : ''}">${esc(item.name)}${isRoutine ? '<span class="repeat-badge">🔁</span>' : ''}</span>
               </div>
-              <button class="delete-btn" data-id="${item.id}">Hapus</button>
+              <div class="task-actions">
+                ${extraBtn}
+                <button class="delete-btn" data-id="${item.id}">Hapus</button>
+              </div>
             </li>
           `;
         });
@@ -122,9 +193,36 @@
         });
       });
 
+      // Hapus = hapus hanya untuk hari ini (template tetap ada)
       document.querySelectorAll('.delete-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
           const id = e.target.getAttribute('data-id');
+          remove(ref(db, `daily_tasks/${todayDate}/${id}`));
+        });
+      });
+
+      // BARU: jadikan tugas biasa menjadi tugas harian
+      document.querySelectorAll('.daily-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          const id = e.target.getAttribute('data-id');
+          const item = data[id];
+          const newTpl = push(templatesRef, {
+            start: item.start,
+            end: item.end,
+            name: item.name,
+            createdAt: Date.now()
+          });
+          // tandai tugas hari ini sebagai bagian dari rutinitas
+          update(ref(db, `daily_tasks/${todayDate}/${id}`), { templateId: newTpl.key });
+        });
+      });
+
+      // BARU: hentikan rutinitas (hapus template + tugas hari ini)
+      document.querySelectorAll('.stop-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          const id = e.target.getAttribute('data-id');
+          const tplId = e.target.getAttribute('data-tpl');
+          remove(ref(db, `daily_templates/${tplId}`));
           remove(ref(db, `daily_tasks/${todayDate}/${id}`));
         });
       });
@@ -135,19 +233,33 @@
       const start = document.getElementById('startTime').value;
       const end = document.getElementById('endTime').value;
       const rawNames = document.getElementById('taskNames').value;
+      const isDaily = document.getElementById('isDaily').checked; // BARU
 
       if (!start || !end || !rawNames.trim()) return;
 
       const taskArray = rawNames.split('\n').map(name => name.trim()).filter(name => name.length > 0);
 
       taskArray.forEach(name => {
-        push(tasksRef, {
-          start,
-          end,
-          name,
-          completed: false,
-          createdAt: Date.now()
-        });
+        if (isDaily) {
+          // 1) simpan sebagai template (permanen)
+          const tplRef = push(templatesRef, { start, end, name, createdAt: Date.now() });
+          const tplId = tplRef.key;
+          // 2) tambahkan juga ke hari ini, dengan ID yang sama dengan hari-hari berikutnya
+          set(ref(db, `daily_tasks/${todayDate}/tpl_${tplId}`), {
+            start, end, name,
+            completed: false,
+            createdAt: Date.now(),
+            templateId: tplId
+          });
+        } else {
+          push(tasksRef, {
+            start,
+            end,
+            name,
+            completed: false,
+            createdAt: Date.now()
+          });
+        }
       });
 
       document.getElementById('taskForm').reset();
@@ -167,6 +279,10 @@
         <input type="time" id="endTime" required>
       </div>
       <textarea id="taskNames" placeholder="Tulis tugas di sini...&#10;Gunakan ENTER untuk membuat beberapa tugas dalam waktu yang sama:&#10;Mandi&#10;Sholat Dhuha" required></textarea>
+      <label class="daily-option">
+        <input type="checkbox" id="isDaily">
+        Ulangi setiap hari
+      </label>
       <button type="submit" class="btn-add">Tambah Tugas</button>
     </form>
   </div>
